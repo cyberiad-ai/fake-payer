@@ -17,7 +17,7 @@ REAL_TREE = PhoneTree.load()
 class FakePrompts:
     """The audio for a line is the line's own text (under one frame, so one send), which lets a test read what was said."""
 
-    async def audio(self, text: str) -> bytes:
+    async def audio(self, text: str, language: str = "en") -> bytes:
         return text.encode()
 
 
@@ -152,7 +152,7 @@ async def test_pressing_a_key_during_a_prompt_cuts_it_off():
     """The main menu is spoken as eight frames and the caller presses 2 while it is playing: the rest of it is not said and 2 (claim status) is taken."""
 
     class Chunked(FakePrompts):
-        async def audio(self, text: str) -> bytes:
+        async def audio(self, text: str, language: str = "en") -> bytes:
             return (text.encode() + b" " * FRAME_BYTES)[:FRAME_BYTES] * 8 if text.startswith("For eligibility and benefits") else text.encode()
 
     call = ScriptedCall([("For eligibility", "2")])

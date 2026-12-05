@@ -9,7 +9,7 @@ from .prompts import Prompts
 from .coverage import Fixture
 from .refusals import Refusals
 from .server import FakePayerServer
-from .tree import PhoneTree
+from .tree import LANGUAGE_TREE_PATH, PhoneTree
 
 
 def _load_dotenv(path: Path) -> None:
@@ -26,7 +26,8 @@ async def _run(config: Config) -> None:
     refusals = Refusals()
     await refusals.prepare(config)                      # the spoken refusals, from the cache or synthesized once
     fixture, tree, prompts = Fixture.load(), PhoneTree.load(), Prompts(config)
-    server = FakePayerServer(config, refusals=refusals, tree=tree, prompts=prompts, fixture=fixture)
+    language_tree = PhoneTree.load(LANGUAGE_TREE_PATH)
+    server = FakePayerServer(config, refusals=refusals, tree=tree, prompts=prompts, fixture=fixture, language_tree=language_tree)
 
     async def keep_log_tidy() -> None:
         while True:
@@ -40,7 +41,7 @@ async def _run(config: Config) -> None:
     if config.line_mode != "conversation":
         # The tree's spoken lines (a couple of hundred) are made in the background, a few at a time, while the line already takes calls; one not ready when a caller needs it is
         # made then. Once made they are kept in AUDIO_CACHE_DIR, so only the first start after a change to the tree or fixture is slow.
-        preparing = asyncio.create_task(prompts.prepare(tree.texts(fixture)))
+        preparing = asyncio.create_task(prompts.prepare(tree.spoken(fixture) + language_tree.spoken()))
     try:
         async with server.serve() as running:
             logging.getLogger("fake_payer").info("listening on %s:%s", config.listen_host, config.port)

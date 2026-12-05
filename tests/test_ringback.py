@@ -59,7 +59,7 @@ async def test_the_greeting_waits_for_the_answer_delay_after_the_ringing():
     bridge = VoiceBridge(BridgeSettings(call_uuid="c", greeting="hi", soniox_api_key="k", answer_delay_seconds=0.3), {}, "persona")
 
     async def connect():
-        bridge._tts = MagicMock(synthesize=AsyncMock(side_effect=lambda text: started.setdefault("at", time.monotonic()) and "s1"))
+        bridge._tts = MagicMock(synthesize=AsyncMock(side_effect=lambda text, language=None: started.setdefault("at", time.monotonic()) and "s1"))
     bridge._connect_legs = connect
     bridge._vonage_to_stt = AsyncMock(return_value=None)
     bridge._stt_event_loop = AsyncMock(return_value=None)
@@ -79,7 +79,7 @@ async def test_the_ringing_is_played_before_the_greeting_is_spoken():
     bridge = VoiceBridge(BridgeSettings(call_uuid="c", greeting="hi", soniox_api_key="k", ring_audio=b"r" * 640), {}, "persona")
 
     async def connect():
-        bridge._tts = MagicMock(synthesize=AsyncMock(side_effect=lambda text: events.append("greeting") or "s1"))
+        bridge._tts = MagicMock(synthesize=AsyncMock(side_effect=lambda text, language=None: events.append("greeting") or "s1"))
     bridge._connect_legs = connect
     call = MagicMock(send_audio=AsyncMock(side_effect=lambda frame: events.append("ring")))
     bridge._vonage_to_stt = AsyncMock(return_value=None)

@@ -621,3 +621,23 @@ async def test_what_is_decided_about_the_callers_speech_is_logged_without_the_wo
     assert "caller speech started" in text and "holding_the_floor=True" in text
     assert "caller speech discarded: they talked over the representative" in text and "chars=" in text
     assert "secret remark" not in text                                      # only that it happened and how long, never the words
+
+
+async def test_a_call_in_another_language_is_opened_by_the_model_with_no_fixed_greeting(env, monkeypatch):
+    # The caller chose Spanish at the language menu: nothing fixed is spoken; the model opens the call in Spanish.
+    async def script(messages, on_text, cancel_event):
+        return text_message("Hola, le atiende el servicio de proveedores. ¿En qué puedo ayudarle?")
+    install_model(monkeypatch, env, script)
+    spanish = settings(language="es", language_locked=True)
+    spanish.greeting = ""                                            # no fixed greeting
+    bridge = VoiceBridge(spanish, {}, "persona")
+    task = asyncio.create_task(bridge.run(env["call"]))
+    await until(lambda: env["turns"])
+    assert env["tts"].synthesized == []                              # no fixed greeting in any language
+    assert "Spanish" in env["turns"][0][-1]["content"]              # the opening instruction names the language
+    assert env["turns"][0][-1]["role"] == "user"
+    await until(lambda: bridge.transcript and bridge.transcript[-1].role == "assistant")
+    assert bridge.transcript[0].role == "assistant" and "ayudarle" in bridge.transcript[0].text
+    assert all(record.text != env["turns"][0][-1]["content"] for record in bridge.transcript)   # the instruction is not the caller's words
+    env["call"].incoming.put_nowait(END)
+    await task

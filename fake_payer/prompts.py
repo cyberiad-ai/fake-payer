@@ -25,28 +25,30 @@ class Prompts:
         self._memory: Dict[str, bytes] = {}
         self._loading: Dict[str, "asyncio.Task[bytes]"] = {}
 
-    def _path(self, spoken: str) -> Path:
-        key = f"{self._config.tts_voice}|{self._config.tts_model}|{spoken}"
+    def _path(self, spoken: str, language: str = "en") -> Path:
+        key = f"{self._config.tts_voice}|{self._config.tts_model}|{language}|{spoken}"
         return Path(self._config.audio_cache_dir) / (hashlib.sha256(key.encode()).hexdigest()[:24] + ".pcm")
 
-    async def audio(self, text: str) -> bytes:
-        """The line's audio: from memory, else the cache directory, else synthesized now. Two callers asking for the same line at once share one synthesis."""
-        if text in self._memory:
-            return self._memory[text]
-        task = self._loading.get(text)
+    async def audio(self, text: str, language: str = "en") -> bytes:
+        """The line's audio in a language: from memory, else the cache directory, else synthesized now. Two callers asking for the same line at once share one synthesis."""
+        key = f"{language}|{text}"
+        if key in self._memory:
+            return self._memory[key]
+        task = self._loading.get(key)
         if task is None:
-            task = self._loading[text] = asyncio.ensure_future(self._load(text))
-            task.add_done_callback(lambda _t, key=text: self._loading.pop(key, None))
+            task = self._loading[key] = asyncio.ensure_future(self._load(text, language))
+            task.add_done_callback(lambda _t, k=key: self._loading.pop(k, None))
         return await asyncio.shield(task)
 
-    async def _load(self, text: str) -> bytes:
-        spoken = respell(text)                                   # the voice is given the respelled words ("Ackmee"); the cache is keyed on what it was given
-        path = self._path(spoken)
+    async def _load(self, text: str, language: str = "en") -> bytes:
+        # The English voice is given the respelled words ("Ackmee"); the other languages are spoken as written.
+        spoken = respell(text) if language == "en" else text    # the cache is keyed on what the voice was given
+        path = self._path(spoken, language)
         try:
             if path.is_file():
                 pcm = path.read_bytes()
             else:
-                pcm = await refusals.synthesize(self._config, spoken)
+                pcm = await refusals.synthesize(self._config, spoken, language)
                 if not pcm:
                     raise RuntimeError("no audio came back")
                 path.parent.mkdir(parents=True, exist_ok=True)
@@ -54,15 +56,16 @@ class Prompts:
         except Exception as exc:
             logger.warning("could not prepare the spoken prompt %r: %s", text[:60], exc)
             return b""                                       # not remembered: the next call tries again
-        self._memory[text] = pcm
+        self._memory[f"{language}|{text}"] = pcm
         return pcm
 
-    async def prepare(self, texts: Iterable[str], concurrency: int = 3) -> None:
+    async def prepare(self, texts: Iterable, concurrency: int = 3) -> None:
         """Have every line ready, a few at a time. Meant to run in the background while the line already takes calls: a line not ready yet is synthesized when first needed."""
         gate = asyncio.Semaphore(concurrency)
 
-        async def one(text: str) -> None:
+        async def one(item) -> None:
+            language, text = ("en", item) if isinstance(item, str) else item
             async with gate:
-                await self.audio(text)
+                await self.audio(text, language)
 
         await asyncio.gather(*(one(t) for t in dict.fromkeys(texts)))
