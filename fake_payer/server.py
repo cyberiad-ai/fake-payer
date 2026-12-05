@@ -35,7 +35,8 @@ from .prompts import Prompts
 from .refusals import PHRASES, Refusals
 from .soniox_ncco import BRIDGE_PATH, build_ncco, inbound_ws_url
 from .tokens import CallTokens, key_matches
-from .tree import PhoneTree, TreeRunner
+from .tree import LANGUAGE_TREE_PATH, PhoneTree, TreeRunner
+from .languages import get as language_for, opening_greeting
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +46,7 @@ _WS_PATH = re.compile(r"^" + re.escape(BRIDGE_PATH) + r"/([A-Za-z0-9-]{1,64})$")
 
 Tools = Dict[str, Tuple[Dict[str, Any], ToolFunction]]
 
-TRANSFER_GREETING = "Thank you for holding. This is Acme Dental Benefits, provider services. How can I help you?"
+from .languages import TRANSFER_GREETING  # noqa: F401 -- re-exported; the English greeting lives with the languages
 
 
 class WebsocketCall:
@@ -88,7 +89,8 @@ class WebsocketCall:
 
 class FakePayerServer:
     def __init__(self, config: Config, tools: Optional[Tools] = None, system_prompt: Optional[str] = None, limits: Optional[Limits] = None, refusals: Optional[Refusals] = None,
-                 tree: Optional[PhoneTree] = None, prompts: Optional[Prompts] = None, fixture: Optional[Fixture] = None, chance: Optional[random.Random] = None, tree_pace: float = 0.02):
+                 tree: Optional[PhoneTree] = None, prompts: Optional[Prompts] = None, fixture: Optional[Fixture] = None, chance: Optional[random.Random] = None, tree_pace: float = 0.02,
+                 language_tree: Optional[PhoneTree] = None):
         """By default the line answers from the fixture with the persona's prompt (which carries the call's own reference number), or, for the calls `config.line_mode` gives to the
         phone tree, from tree.yaml. `tools`, `system_prompt`, `tree`, `prompts`, `fixture`, `chance` (what decides a call in "mixed" mode, and a menu's wording/numbering
         when it offers `variants`) and `tree_pace` replace them in tests."""
@@ -97,6 +99,8 @@ class FakePayerServer:
         self._tools: Tools = tools if tools is not None else make_tools(self._fixture)
         self._tree = tree if tree is not None else PhoneTree.load()
         self._tree.check_against(self._fixture)
+        # The language menu: a caller picks a language, then the conversational line speaks it. It has no form menus, so it is not checked against the fixture.
+        self._language_tree = language_tree if language_tree is not None else PhoneTree.load(LANGUAGE_TREE_PATH)
         self._prompts = prompts if prompts is not None else Prompts(config)
         self._chance = chance or random.Random()
         self._tree_pace = tree_pace
@@ -165,20 +169,24 @@ class FakePayerServer:
         ended = "error"
         bridge: Optional[VoiceBridge] = None
         runner: Optional[TreeRunner] = None
+        chosen_language: Optional[str] = None                             # set when the caller chose a language in the language menu
         try:
-            if mode == "tree":
-                runner = TreeRunner(self._tree, self._fixture, self._prompts, call, reference=call_reference(call_uuid), ring_audio=self._ring_audio, answer_delay_seconds=self._config.answer_delay_seconds,
+            if mode in ("tree", "language"):
+                tree = self._tree if mode == "tree" else self._language_tree
+                runner = TreeRunner(tree, self._fixture, self._prompts, call, reference=call_reference(call_uuid), ring_audio=self._ring_audio, answer_delay_seconds=self._config.answer_delay_seconds,
                                     pace=self._tree_pace, chance=self._chance)
                 try:
                     result = await asyncio.wait_for(runner.run(), self._config.max_call_seconds or None)
                     ended = {"hangup": "tree_ended", "transfer": "transferred", "caller_gone": "caller_hung_up"}[result.outcome]
+                    if mode == "language" and result.outcome == "transfer":
+                        chosen_language = result.language or "en"
                 except asyncio.TimeoutError:
                     ended = "time_limit"
                 if ended != "transferred":
                     await call.close()                                   # the tree has hung up (or the caller has gone, or the time is up)
             if mode == "conversation" or ended == "transferred":
-                bridge = VoiceBridge(self._bridge_settings(call_uuid, transferred=mode == "tree"), self._tools,
-                                     self._system_prompt if self._system_prompt is not None else build_system_prompt(call_uuid))
+                bridge = VoiceBridge(self._bridge_settings(call_uuid, transferred=mode in ("tree", "language"), language=chosen_language), self._tools,
+                                     self._system_prompt if self._system_prompt is not None else build_system_prompt(call_uuid, chosen_language or "en"))
                 await bridge.run(call)
         except Exception:
             logger.exception("call %s ended with an error", call_uuid)
@@ -196,13 +204,20 @@ class FakePayerServer:
         """Which line answers this call: the configured one, or in "mixed" mode the phone tree for `tree_fraction` of the calls and the representative for the rest."""
         if self._config.line_mode == "mixed":
             return "tree" if self._chance.random() < self._config.tree_fraction else "conversation"
-        return self._config.line_mode
+        return self._config.line_mode                                         # "conversation", "tree" or "language"
 
-    def _bridge_settings(self, call_uuid: str, transferred: bool) -> BridgeSettings:
-        """The conversational line's settings. A call the tree has handed over has already rung and been answered, so it gets a short greeting at once."""
+    def _bridge_settings(self, call_uuid: str, transferred: bool, language: Optional[str] = None) -> BridgeSettings:
+        """The conversational line's settings. A call the tree has handed over has already rung and been answered, so it gets a short greeting at once. A caller who chose a language (the language menu) hears the greeting in it, and the line speaks and listens in it throughout."""
+        chosen = language_for(language) if language is not None else None
+        if chosen is None:
+            greeting = TRANSFER_GREETING if transferred else DISCLOSURE
+        else:
+            greeting = opening_greeting(chosen.code) or ""               # "" (a language other than English): the model opens the call
         return BridgeSettings(
             call_uuid=call_uuid,
-            greeting=TRANSFER_GREETING if transferred else DISCLOSURE,
+            greeting=greeting,
+            language=chosen.code if chosen else "en",
+            language_locked=chosen is not None,
             soniox_api_key=self._config.soniox_api_key,
             stt_model=self._config.stt_model,
             tts_model=self._config.tts_model,

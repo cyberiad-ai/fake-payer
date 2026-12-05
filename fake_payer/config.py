@@ -10,7 +10,7 @@ from dataclasses import dataclass, fields
 from typing import Mapping, Optional
 
 REQUIRED = ("SONIOX_API_KEY", "ANTHROPIC_API_KEY", "FAKE_PAYER_NUMBER", "ANSWER_KEY")
-LINE_MODES = ("conversation", "tree", "mixed")
+LINE_MODES = ("conversation", "tree", "mixed", "language")
 _SECRETS = ("soniox_api_key", "anthropic_api_key", "answer_key")
 
 
@@ -48,7 +48,7 @@ class Config:
     reply_delay_seconds: float = 2.0              # the least time from the caller finishing to the first sound of the reply
     answer_delay_seconds: float = 2.0             # silence between the last ring and the greeting
     ring_count: int = 2                           # rings the caller hears before the line answers; 0 answers at once
-    line_mode: str = "mixed"                      # "conversation": the representative answers every call; "tree": the phone tree does; "mixed": each call is either, at random
+    line_mode: str = "mixed"                      # "conversation": the representative answers every call; "tree": the phone tree does; "language": a language menu, then the representative in the caller's language; "mixed": each call is either, at random
     tree_fraction: float = 0.5                    # in "mixed", the share of calls the phone tree answers (0 to 1)
 
     def __repr__(self) -> str:

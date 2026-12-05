@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import logging
 from pathlib import Path
-from typing import Dict
+from typing import Dict, Optional
 
 from .config import Config
 from .soniox_streaming_client import SonioxTTSClient, TTSAudioChunk, TTSError, TTSSynthesisComplete
@@ -25,11 +25,11 @@ PHRASES: Dict[str, str] = {
 }
 
 
-async def synthesize(config: Config, text: str) -> bytes:
+async def synthesize(config: Config, text: str, language: Optional[str] = None) -> bytes:
     client = SonioxTTSClient(api_key=config.soniox_api_key, voice=config.tts_voice, model=config.tts_model, sample_rate=8000)
     await client.connect()
     try:
-        synthesis_id = await client.synthesize(text)
+        synthesis_id = await client.synthesize(text, language=language)
         chunks = []
         async for event in client.events():
             if isinstance(event, TTSAudioChunk) and event.synthesis_id == synthesis_id:

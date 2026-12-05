@@ -187,7 +187,7 @@ async def test_a_caller_who_hangs_up_while_the_tree_is_speaking_is_not_an_error(
     from fake_payer.audio import FRAME_BYTES
 
     class Long(FakePrompts):
-        async def audio(self, text):
+        async def audio(self, text, language="en"):
             return b"A" * FRAME_BYTES * 200
 
     server = FakePayerServer(config(tmp_path, LINE_MODE="tree"), tree=small(), prompts=Long(), tree_pace=0.005)

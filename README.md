@@ -12,6 +12,7 @@ You call a number. After a couple of rings a made-up insurance representative ("
 
 - `conversation`: the representative described below answers every call.
 - `tree`: a **phone tree** answers every call: a keypad menu that routes and answers (see "The phone tree").
+- `language`: a **language menu** answers every call (`fake_payer/language.yaml`). The caller presses a key for English, Spanish, Arabic, Italian, Chinese or Korean, and the call goes to the representative speaking that language. The menu is in English; the representative's speech in the chosen language comes from the model and the speech pipeline (Soniox STT and TTS), not from written translations. An English hand-over keeps the fixed English greeting; any other language is opened by the model.
 - `mixed` (the default): each call is the phone tree with probability `TREE_FRACTION` (0.5, so about half and half) and the representative otherwise. Each call log entry says which (`mode`).
 
 To make one of them the only line, set `LINE_MODE` and restart; to test one without the other, nothing else is needed.
@@ -76,7 +77,7 @@ Optional (defaults in parentheses; see [`.env.example`](.env.example) and `fake_
 | `DAILY_SPEND_CEILING_USD` (5), `COST_PER_MINUTE_USD` (0.15) | Spend estimate ceiling |
 | `RING_COUNT` (2), `ANSWER_DELAY_SECONDS` (2), `REPLY_DELAY_SECONDS` (2) | Pacing: rings before answering, pause after the last ring, least time from the caller finishing to the first sound of the reply |
 | `KEEP_THE_FLOOR` (1) | Carry on speaking when talked over |
-| `LINE_MODE` (mixed), `TREE_FRACTION` (0.5) | Who answers: `conversation`, `tree` or `mixed`; in `mixed`, the share of calls the phone tree gets (0 to 1) |
+| `LINE_MODE` (mixed), `TREE_FRACTION` (0.5) | Who answers: `conversation`, `tree`, `language` or `mixed`; in `mixed`, the share of calls the phone tree gets (0 to 1) |
 | `TTS_VOICE` (Adrian), `SONIOX_STT_MODEL`, `SONIOX_TTS_MODEL` | Speech settings |
 | `LISTEN_HOST` (127.0.0.1), `PORT` (8080) | Where it listens |
 | `CALL_LOG_DIR` (calls), `LOG_RETENTION_DAYS` (7), `AUDIO_CACHE_DIR` | Call log and cached spoken refusals |

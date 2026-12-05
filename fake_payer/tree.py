@@ -19,10 +19,12 @@ from websockets.exceptions import ConnectionClosed
 
 from .audio import FRAME_BYTES, FRAME_SECONDS, hold_music_pcm
 from .coverage import Fixture
+from .languages import LANGUAGES
 from .prompts import Prompts
 from .speech_text import date_words, digits_spoken, dollars, months, number_words, numbers_in_words, percent, spoken_question
 
 TREE_PATH = Path(__file__).with_name("tree.yaml")
+LANGUAGE_TREE_PATH = Path(__file__).with_name("language.yaml")
 KEYS = frozenset("0123456789*#")
 NODE_TYPES = ("say", "menu", "collect", "action", "form", "hold", "transfer", "hangup")
 FORM_PAGE_SIZE = 7                         # questions read out on one page of a form menu (keys 1 to 7; 9 is "more", * is back)
@@ -238,10 +240,17 @@ class PhoneTree:
             if kind not in NODE_TYPES:
                 raise TreeError(f"node {name}: type must be one of {', '.join(NODE_TYPES)}")
             for key in ("say", "invalid", "timeout"):
-                if "{" in str(node.get(key) or "") or "}" in str(node.get(key) or ""):
+                if any("{" in text or "}" in text for _, text in segments(node.get(key))):
                     raise TreeError(f"node {name}: {key} may not contain braces")
-            if kind in ("say", "menu", "collect", "transfer", "form") and not str(node.get("say") or "").strip():
-                raise TreeError(f"node {name}: needs `say`")
+            if kind in ("say", "menu", "collect", "transfer", "form"):
+                if not segments(node.get("say")) or any(not text for _, text in segments(node.get("say"))):
+                    raise TreeError(f"node {name}: needs `say`")
+            if isinstance(node.get("say"), list):
+                for part in node["say"]:
+                    if not isinstance(part, dict) or str(part.get("language")) not in LANGUAGES or not str(part.get("text") or "").strip():
+                        raise TreeError(f"node {name}: each `say` segment needs a known language and text")
+            if kind == "transfer" and node.get("language") is not None and str(node["language"]) not in LANGUAGES:
+                raise TreeError(f"node {name}: language must be one of {', '.join(LANGUAGES)}")
             if kind in ("say", "collect", "hold"):
                 target(f"node {name} next", node.get("next"))
             if kind in ("menu", "collect"):
@@ -324,28 +333,41 @@ class PhoneTree:
         if unreachable:
             raise TreeError("fixture questions no form menu reaches: " + ", ".join(unreachable))
 
-    def texts(self, fixture: Optional[Fixture] = None) -> List[str]:
-        """Every fixed line the tree can say, so the audio can be prepared ahead of calls: the menus and, given the fixture, every page of every form menu and every answer on
-        them. What an action says is built from a member's coverage and is prepared the first time it is spoken."""
-        out: List[str] = []
+    def spoken(self, fixture: Optional[Fixture] = None) -> List[Tuple[str, str]]:
+        """Every fixed line the tree can say, as (language, text), so the audio can be prepared ahead of calls: the menus and, given the fixture, every page of every form menu and the answers on them. What an action says is built from a member's coverage and is prepared the first time it is spoken."""
+        out: List[Tuple[str, str]] = []
         for node in self.nodes.values():
-            out += [str(node[key]).strip() for key in ("say", "invalid", "timeout") if node.get(key) and node["type"] != "form"]
-            out += [str(variant["say"]).strip() for variant in (node.get("variants") or [])]
+            for key in ("say", "invalid", "timeout"):
+                if node.get(key) and node["type"] != "form":
+                    out += [pair for pair in segments(node[key]) if pair[1]]
+            out += [("en", str(variant["say"]).strip()) for variant in (node.get("variants") or [])]
             if node["type"] == "form" and fixture is not None:
                 entries = fixture.benefit_topics()[str(node["topic"])]
                 pages = form_pages(entries)
-                out += [form_prompt(node, pages, page) for page in range(len(pages))] + [entry["answer"] for entry in entries]
-                out += [str(node[key]).strip() for key in ("invalid", "timeout") if node.get(key)]
+                out += [("en", form_prompt(node, pages, page)) for page in range(len(pages))] + [("en", entry["answer"]) for entry in entries]
+                out += [("en", str(node[key]).strip()) for key in ("invalid", "timeout") if node.get(key)]
         return list(dict.fromkeys(out))
+
+    def texts(self, fixture: Optional[Fixture] = None) -> List[str]:
+        """The English fixed lines (see `spoken` for every language)."""
+        return [text for lang, text in self.spoken(fixture) if lang == "en"]
 
 
 # ---- one call ---------------------------------------------------------------------------------------------------------------------------
+
+def segments(say: Any) -> List[Tuple[str, str]]:
+    """A node's spoken text as (language, text) pairs. Plain text is English; a list is spoken segment by segment, each in its language."""
+    if isinstance(say, list):
+        return [(str(part["language"]), str(part["text"]).strip()) for part in say]
+    return [("en", str(say or "").strip())]
+
 
 @dataclass
 class TreeResult:
     outcome: str                               # "hangup" (the tree ended the call), "transfer" (on to the representative), "caller_gone"
     events: List[Dict[str, Any]]
     duration_seconds: float = 0.0
+    language: Optional[str] = None             # the language a "transfer" names, for the conversational line to speak
 
 
 class _End(Exception):
@@ -437,8 +459,13 @@ class TreeRunner:
                 pass
         return None
 
-    async def _say(self, text: str, barge_in: bool = False) -> Optional[str]:
-        return await self._play(await self._prompts.audio(text.strip()), barge_in)
+    async def _say(self, text: Any, barge_in: bool = False) -> Optional[str]:
+        """Say text, or a list of language segments, each in its own language. A key pressed during any segment is returned when `barge_in`."""
+        for language, line in segments(text):
+            key = await self._play(await self._prompts.audio(line, language), barge_in)
+            if key is not None:
+                return key
+        return None
 
     # ---- the node types ------------------------------------------------------
 
@@ -546,6 +573,7 @@ class TreeRunner:
             if self._answer_delay:
                 await asyncio.sleep(self._answer_delay)
             name = self._tree.start
+            transfer_language: Optional[str] = None
             while True:
                 self._node, node = name, self._effective_node(name)
                 self._event(visit=True)
@@ -566,6 +594,7 @@ class TreeRunner:
                 elif kind == "transfer":
                     await self._say(node["say"])
                     outcome = "transfer"
+                    transfer_language = node.get("language")
                     break
                 else:                                           # hangup
                     if node.get("say"):
@@ -575,4 +604,4 @@ class TreeRunner:
             outcome = end.outcome
         finally:
             pump.cancel()
-        return TreeResult(outcome=outcome, events=self._events, duration_seconds=self._clock() - self._started)
+        return TreeResult(outcome=outcome, events=self._events, duration_seconds=self._clock() - self._started, language=transfer_language)

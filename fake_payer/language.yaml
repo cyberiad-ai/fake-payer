@@ -1,0 +1,48 @@
+# The language menu: a caller presses the key for their language, and the call goes to the conversational line in that language.
+# The menu is in English (the caller has not chosen yet). The languages are defined in fake_payer/languages.py; this file must agree with it
+# (tests/test_language_selection.py checks it).
+settings:
+  entry_timeout_seconds: 12
+  max_failures: 3
+  giveup: no_entry
+start: choose
+nodes:
+  choose:
+    type: menu
+    say: Please choose your language. For English, press 1. For Spanish, press 2. For Arabic, press 3. For Italian, press 4. For Chinese, press 5. For Korean, press 6.
+    invalid: Please press a number from 1 to 6.
+    timeout: Please press a number from 1 to 6.
+    options:
+      '1': to_en
+      '2': to_es
+      '3': to_ar
+      '4': to_it
+      '5': to_zh
+      '6': to_ko
+    giveup: no_entry
+  no_entry:
+    type: hangup
+  to_en:
+    type: transfer
+    language: en
+    say: One moment, please.
+  to_es:
+    type: transfer
+    language: es
+    say: One moment, please.
+  to_ar:
+    type: transfer
+    language: ar
+    say: One moment, please.
+  to_it:
+    type: transfer
+    language: it
+    say: One moment, please.
+  to_zh:
+    type: transfer
+    language: zh
+    say: One moment, please.
+  to_ko:
+    type: transfer
+    language: ko
+    say: One moment, please.

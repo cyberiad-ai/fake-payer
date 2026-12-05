@@ -12,7 +12,7 @@ ENV = {"SONIOX_API_KEY": "k", "ANTHROPIC_API_KEY": "m", "FAKE_PAYER_NUMBER": "+1
 def synthesized(monkeypatch):
     spoken = []
 
-    async def fake(config, text):
+    async def fake(config, text, language=None):
         spoken.append(text)
         return b"PCM:" + text.encode()
     monkeypatch.setattr(refusals, "synthesize", fake)
@@ -44,7 +44,7 @@ async def test_the_voice_is_given_the_respelled_words_and_a_different_voice_has_
 async def test_a_line_that_cannot_be_synthesized_is_silence_and_is_tried_again_next_time(tmp_path, monkeypatch):
     calls = []
 
-    async def failing(config, text):
+    async def failing(config, text, language=None):
         calls.append(text)
         raise RuntimeError("no service")
     monkeypatch.setattr(refusals, "synthesize", failing)
@@ -65,7 +65,7 @@ async def test_two_calls_wanting_the_same_line_at_once_share_one_synthesis(tmp_p
     import asyncio
     seen = []
 
-    async def slow(config, text):
+    async def slow(config, text, language=None):
         seen.append(text)
         await asyncio.sleep(0.05)
         return b"PCM"
@@ -79,7 +79,7 @@ async def test_prepare_works_a_few_at_a_time_and_makes_each_line_once(tmp_path, 
     running = peak = 0
     seen = []
 
-    async def slow(config, text):
+    async def slow(config, text, language=None):
         nonlocal running, peak
         running += 1
         peak = max(peak, running)

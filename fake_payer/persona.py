@@ -18,7 +18,19 @@ def call_reference(call_uuid: str) -> str:
     return f"{int(hashlib.sha256(call_uuid.encode()).hexdigest()[:8], 16) % 10**8:08d}"
 
 
-def build_system_prompt(call_uuid: str) -> str:
+def build_system_prompt(call_uuid: str, language: str = "en") -> str:
+    """The persona for a call in a language. English is the default; a call the caller has put into another language (the language menu) is spoken in that language throughout."""
+    base = _english_prompt(call_uuid)
+    if language == "en":
+        return base
+    from .languages import get                      # imported here: languages.py imports this module
+    english_name = get(language).english_name
+    return base + (f"\n\nLanguage: the caller chose {english_name}. Speak only in {english_name} for the whole call, "
+                   f"including the reference number, which you say digit by digit in {english_name}. Names of people, "
+                   "plans and the provider may stay as written. Do not switch languages unless the caller asks.")
+
+
+def _english_prompt(call_uuid: str) -> str:
     """The persona. It carries the rules that keep every coverage fact grounded in the lookup (see grounding.py for the check that they held)."""
     return f"""You are {REPRESENTATIVE_NAME}, a provider-services representative at {PROVIDER_NAME}, a fictional dental insurance company used for testing automated calls. You are on a live phone call with a dental office's assistant, who is checking a patient's benefits. You have already said the opening line, which said this is a fictional, recorded line.
 

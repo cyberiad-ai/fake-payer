@@ -36,6 +36,7 @@ from typing import Any, Awaitable, Callable, Dict, List, Optional, Protocol, Tup
 
 from .anthropic_streaming_client import StreamedAssistantMessage, ToolUseCall, run_claude_turn
 from .audio import play_pcm
+from .languages import get as language_for
 from .farewell import FarewellFilter, caller_said_goodbye, strip_farewell
 from .pronunciation import Respeller, respell
 from .tone import DialToneDetector, dial_tone_pcm
@@ -98,6 +99,20 @@ class BridgeState(str, Enum):
     CLOSED = "closed"
 
 
+class _NoGreeting(Exception):
+    """Raised, and caught at once, when a call has no fixed greeting to speak."""
+
+
+class _PlainText:
+    """Stands in for the English name respeller on a call held in another language: text passes through unchanged."""
+
+    def feed(self, text: str) -> str:
+        return text
+
+    def flush(self) -> str:
+        return ""
+
+
 @dataclass
 class BridgeSettings:
     call_uuid: str
@@ -108,6 +123,7 @@ class BridgeSettings:
     tts_voice: str = "Adrian"
     max_call_seconds: float = 300
     language: str = "en"
+    language_locked: bool = False              # True when the caller chose the language (the language menu): speak and listen in `language` throughout
     time_up_audio: Optional[bytes] = None      # said, in the same voice, just before the line hangs up at the length limit
     hold_audio: Optional[bytes] = None         # "one moment while I look that up": played at once when the model asks for a lookup before it has said anything
     hold_text: str = ""                        # what hold_audio says, for the transcript
@@ -214,15 +230,31 @@ class VoiceBridge:
             if self._cfg.answer_delay_seconds > 0:                     # then a moment before it speaks, as a person picking up would take
                 await asyncio.sleep(self._cfg.answer_delay_seconds)
 
+            if self._cfg.language_locked and self._cfg.language != "en" and not self._cfg.greeting:
+                # The caller chose a language other than English: the model opens the call in it, and the speech pipeline speaks the reply.
+                language_name = language_for(self._cfg.language).english_name
+                opening = (f"[The call has connected. You speak first: greet the caller in {language_name}, in one short sentence, "
+                           "and ask how you can help. From now on speak only in " + language_name + ".]")
+                try:
+                    self._state = BridgeState.THINKING
+                    await self._advance_turn(opening, from_caller=False)
+                except Exception as e:
+                    logger.warning("bridge opening turn failed (call=%s): %r", self._cfg.call_uuid, e)
+                    self._state = BridgeState.LISTENING
             # Initial greeting. The bridge is otherwise purely reactive: it waits for STT speech-ended before doing anything. Without a proactive greeting the
             # caller hears silence and hangs up (observed: 36 s -> caller-terminated, 0 turns).
             try:
                 greeting = self._cfg.greeting
+                if not greeting:                                  # no fixed greeting: the model opened the call above
+                    raise _NoGreeting()
                 assert self._tts is not None
-                self._active_tts_synthesis_id = await self._tts.synthesize(respell(greeting))
+                lang = self._cfg.language if self._cfg.language_locked else None
+                self._active_tts_synthesis_id = await self._tts.synthesize(respell(greeting) if lang in (None, "en") else greeting, language=lang)
                 self._live_ids.add(self._active_tts_synthesis_id)
                 self._state = BridgeState.AGENT_SPEAKING
                 logger.info("bridge initial greeting queued (call=%s synth_id=%s)", self._cfg.call_uuid, self._active_tts_synthesis_id)
+            except _NoGreeting:
+                pass
             except Exception as e:
                 logger.warning("bridge initial greeting failed (call=%s): %r", self._cfg.call_uuid, e)
             else:
@@ -535,13 +567,14 @@ class VoiceBridge:
 
         task.add_done_callback(_on_done)
 
-    async def _advance_turn(self, user_text: str) -> None:
-        """Run one Claude turn: stream text to TTS, run tools, loop until no tool_use."""
+    async def _advance_turn(self, user_text: str, from_caller: bool = True) -> None:
+        """Run one Claude turn: stream text to TTS, run tools, loop until no tool_use. `from_caller` is False for the bridge's own instruction to open a call (it is not the caller's speech, so it stays out of the transcript)."""
         if not user_text:
             self._state = BridgeState.LISTENING
             return
 
-        self._transcript.append(TurnRecord(role="user", text=user_text))
+        if from_caller:
+            self._transcript.append(TurnRecord(role="user", text=user_text))
         self._messages.append({"role": "user", "content": user_text})
 
         # Start a fresh cancel event scoped to this turn.
@@ -627,14 +660,14 @@ class VoiceBridge:
         # Lazy: only open a stream if Claude actually emits text this turn. Tool-only turns produce no audio; don't burn a config roundtrip.
         turn_synthesis_id: Optional[str] = None
 
-        respeller = Respeller()
+        respeller = Respeller() if self._cfg.language in ("en", None) or not self._cfg.language_locked else _PlainText()
 
         async def send_speech(text: str) -> None:
             nonlocal turn_synthesis_id
             if turn_synthesis_id is None:
                 # First text of the turn -- open the stream now. Speak in the language the caller is speaking (None until one has been identified: the voice's
                 # own default).
-                turn_synthesis_id = await self._tts.begin_stream(language=self._caller_language)
+                turn_synthesis_id = await self._tts.begin_stream(language=self._cfg.language if self._cfg.language_locked else self._caller_language)
                 self._active_tts_synthesis_id = turn_synthesis_id
                 self._live_ids.add(turn_synthesis_id)
                 self._state = BridgeState.AGENT_SPEAKING
